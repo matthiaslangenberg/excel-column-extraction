@@ -1,8 +1,12 @@
 ﻿import configparser
 from pathlib import Path
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from numbers import Number
+
+import i18n
+from i18n import t
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import column_index_from_string
@@ -55,16 +59,12 @@ def parse_ignored_rows(raw_text):
             start = int(start_text.strip())
             end = int(end_text.strip())
             if start < 1 or end < 1 or end < start:
-                raise ValueError(
-                    f"Ungueltiger Zeilenbereich: '{part}'. Beispiel: 1,3-5,10"
-                )
+                raise ValueError(t("err_invalid_row_range", range=part))
             ignored_rows.update(range(start, end + 1))
         else:
             row = int(part)
             if row < 1:
-                raise ValueError(
-                    f"Ungueltige Zeilennummer: '{part}'. Zeilen muessen >= 1 sein."
-                )
+                raise ValueError(t("err_invalid_row_num", num=part))
             ignored_rows.add(row)
 
     return ignored_rows
@@ -83,10 +83,7 @@ def append_missing_columns_notice(ws_out, state, input_path, sheet_name, missing
     ws_out.cell(
         row=target_row,
         column=1,
-        value=(
-            "Hinweis: Uebersprungen, da Spalten fehlen "
-            f"({missing_text}) in Datei '{file_name}', Arbeitsmappe '{sheet_name}'."
-        ),
+        value=t("notice_missing_cols", cols=missing_text, file=file_name, sheet=sheet_name),
     )
     state["next_row"] += 1
 
@@ -105,10 +102,10 @@ def autosize_columns(ws):
         ws.column_dimensions[column_letter].width = min(max_length + 2, 60)
 
 
-def create_output_workbook(sheet_name="Zusammengefuehrt"):
+def create_output_workbook(sheet_name=None):
     wb_out = Workbook()
     ws_out = wb_out.active
-    ws_out.title = sheet_name
+    ws_out.title = sheet_name if sheet_name is not None else t("sheet_name_merged")
     return wb_out, ws_out
 
 
@@ -263,16 +260,18 @@ def load_style_config(config_path):
                 "size": "11",
             },
             "color": {
-                "window_bg": "#f7f9fc",
-                "frame_bg": "#f7f9fc",
-                "label_fg": "#1f2937",
-                "button_bg": "#1d4ed8",
+                "window_bg": "#f8fafc",
+                "frame_bg": "#f8fafc",
+                "label_fg": "#0f172a",
+                "heading_fg": "#1e293b",
+                "muted_fg": "#64748b",
+                "button_bg": "#2563eb",
                 "button_fg": "#ffffff",
-                "button_bg_active": "#1e40af",
+                "button_bg_active": "#1d4fbb",
                 "button_fg_active": "#ffffff",
                 "entry_bg": "#ffffff",
-                "entry_fg": "#111827",
-                "entry_border": "#93a3b8",
+                "entry_fg": "#0f172a",
+                "entry_border": "#cbd5e1",
             },
         }
     )
@@ -293,20 +292,22 @@ def get_config_int(config, section, option, fallback):
 class ExcelExtractApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Excel Spalten-Extraktion")
-        self.root.minsize(760, 360)
+        self.root.minsize(760, 440)
 
         self.script_dir = Path(__file__).resolve().parent
         self.selected_inputs = []
         self.style_config = load_style_config(self.script_dir / STYLE_CONFIG_FILE)
+        self._lang = self.style_config.get("app", "language", fallback="de")
+        i18n.load(self._lang)
 
+        self.root.title(t("app_title"))
         self.mode_var = tk.StringVar(value="single")
         self.columns_var = tk.StringVar(value=", ".join(DEFAULT_COLUMNS_TO_KEEP))
         self.ignore_rows_var = tk.StringVar(value="")
         self.target_var = tk.StringVar(
             value=str((self.script_dir / DEFAULT_OUTPUT_FILE).resolve())
         )
-        self.files_label_var = tk.StringVar(value="Keine Eingabedateien ausgewaehlt")
+        self.files_label_var = tk.StringVar(value=t("no_files_selected"))
         self.frame_padding = get_config_int(
             self.style_config,
             "layout",
@@ -325,28 +326,32 @@ class ExcelExtractApp:
             style.theme_use(theme_name)
 
         font_family = self.style_config.get("font", "family", fallback="Helvetica")
-        font_size = get_config_int(self.style_config, "font", "size", fallback=11)
+        font_size = get_config_int(self.style_config, "font", "size", fallback=12)
+        font_bold = (font_family, font_size, "bold")
 
-        window_bg = self.style_config.get("color", "window_bg", fallback="#f7f9fc")
-        frame_bg = self.style_config.get("color", "frame_bg", fallback="#f7f9fc")
-        label_fg = self.style_config.get("color", "label_fg", fallback="#1f2937")
-        button_bg = self.style_config.get("color", "button_bg", fallback="#1d4ed8")
+        window_bg = self.style_config.get("color", "window_bg", fallback="#f8fafc")
+        frame_bg = self.style_config.get("color", "frame_bg", fallback="#f8fafc")
+        label_fg = self.style_config.get("color", "label_fg", fallback="#0f172a")
+        heading_fg = self.style_config.get("color", "heading_fg", fallback="#1e293b")
+        muted_fg = self.style_config.get("color", "muted_fg", fallback="#64748b")
+        button_bg = self.style_config.get("color", "button_bg", fallback="#2563eb")
         button_fg = self.style_config.get("color", "button_fg", fallback="#ffffff")
         button_bg_active = self.style_config.get(
-            "color", "button_bg_active", fallback="#1e40af"
+            "color", "button_bg_active", fallback="#1d4fbb"
         )
         button_fg_active = self.style_config.get(
             "color", "button_fg_active", fallback="#ffffff"
         )
         entry_bg = self.style_config.get("color", "entry_bg", fallback="#ffffff")
-        entry_fg = self.style_config.get("color", "entry_fg", fallback="#111827")
-        entry_border = self.style_config.get("color", "entry_border", fallback="#93a3b8")
+        entry_fg = self.style_config.get("color", "entry_fg", fallback="#0f172a")
+        entry_border = self.style_config.get("color", "entry_border", fallback="#cbd5e1")
 
         self.root.configure(bg=window_bg)
 
         style.configure(".", font=(font_family, font_size), background=frame_bg)
         style.configure("TFrame", background=frame_bg)
         style.configure("TLabel", background=frame_bg, foreground=label_fg)
+        style.configure("Muted.TLabel", background=frame_bg, foreground=muted_fg)
         style.configure(
             "TRadiobutton",
             background=frame_bg,
@@ -358,11 +363,24 @@ class ExcelExtractApp:
             "TButton",
             background=button_bg,
             foreground=button_fg,
-            padding=(10, 6),
+            padding=(12, 6),
             borderwidth=0,
         )
         style.map(
             "TButton",
+            background=[("active", button_bg_active)],
+            foreground=[("active", button_fg_active)],
+        )
+        style.configure(
+            "Primary.TButton",
+            background=button_bg,
+            foreground=button_fg,
+            padding=(14, 10),
+            borderwidth=0,
+            font=font_bold,
+        )
+        style.map(
+            "Primary.TButton",
             background=[("active", button_bg_active)],
             foreground=[("active", button_fg_active)],
         )
@@ -375,32 +393,91 @@ class ExcelExtractApp:
             insertcolor=entry_fg,
         )
 
-    def _build_ui(self):
-        frame = ttk.Frame(self.root, padding=self.frame_padding)
-        frame.grid(row=0, column=0, sticky="nsew")
-
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(0, weight=1)
-        frame.columnconfigure(1, weight=1)
-
-        ttk.Label(frame, text="Eingabedateien").grid(row=0, column=0, sticky="w")
-        ttk.Button(
-            frame,
-            text="Dateien auswaehlen",
-            command=self.select_input_files,
-        ).grid(row=0, column=1, sticky="ew")
-
-        ttk.Label(frame, textvariable=self.files_label_var).grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(6, 14)
+        style.configure(
+            "TLabelframe",
+            background=frame_bg,
+            bordercolor=entry_border,
+            relief="groove",
+        )
+        style.configure(
+            "TLabelframe.Label",
+            background=frame_bg,
+            foreground=heading_fg,
+            font=font_bold,
         )
 
-        ttk.Label(frame, text="Ausgabemodus").grid(row=2, column=0, sticky="w")
-        mode_frame = ttk.Frame(frame)
-        mode_frame.grid(row=2, column=1, sticky="w")
+        style.configure(
+            "Ghost.TMenubutton",
+            background=frame_bg,
+            foreground=muted_fg,
+            borderwidth=0,
+            padding=(4, 2),
+            font=(font_family, font_size - 1),
+            relief="flat",
+            arrowsize=0,
+        )
+        style.map(
+            "Ghost.TMenubutton",
+            background=[("active", frame_bg), ("readonly", frame_bg)],
+            foreground=[("active", label_fg)],
+        )
+
+    def _build_ui(self):
+        pad = self.frame_padding
+
+        outer = ttk.Frame(self.root, padding=(pad, pad, pad, pad))
+        outer.grid(row=0, column=0, sticky="nsew")
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(0, weight=1)
+        outer.columnconfigure(0, weight=1)
+
+        # --- Sprachauswahl oben rechts ---
+        lang_btn = ttk.Menubutton(
+            self.root,
+            text=f"\U0001f310 {self._lang.upper()}",
+            style="Ghost.TMenubutton",
+            direction="below",
+        )
+        lang_btn.place(relx=1.0, rely=0.0, anchor="ne", x=-6, y=6)
+        self._lang_btn = lang_btn
+
+        lang_menu = tk.Menu(lang_btn, tearoff=False)
+        for code, label in [("de", "Deutsch"), ("en", "English"), ("nl", "Nederlands"), ("fr", "Français")]:
+            lang_menu.add_command(
+                label=label,
+                command=lambda c=code: self._change_language(c),
+            )
+        lang_btn["menu"] = lang_menu
+
+        # Eingabedateien
+        input_section = ttk.LabelFrame(outer, text=t("section_input"))
+        input_section.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        input_section.columnconfigure(0, weight=1)
+
+        ttk.Button(
+            input_section,
+            text=t("btn_select_files"),
+            command=self.select_input_files,
+        ).grid(row=0, column=0, sticky="w")
+
+        ttk.Label(
+            input_section,
+            textvariable=self.files_label_var,
+            style="Muted.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+
+        # Optionen
+        options_section = ttk.LabelFrame(outer, text=t("section_options"))
+        options_section.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        options_section.columnconfigure(1, weight=1)
+
+        ttk.Label(options_section, text=t("label_output_mode")).grid(row=0, column=0, sticky="w")
+        mode_frame = ttk.Frame(options_section)
+        mode_frame.grid(row=0, column=1, sticky="w")
 
         ttk.Radiobutton(
             mode_frame,
-            text="Eine Datei",
+            text=t("mode_single"),
             variable=self.mode_var,
             value="single",
             command=self.on_mode_changed,
@@ -408,51 +485,82 @@ class ExcelExtractApp:
 
         ttk.Radiobutton(
             mode_frame,
-            text="Gesplittete Dateien",
+            text=t("mode_split"),
             variable=self.mode_var,
             value="split",
             command=self.on_mode_changed,
         ).grid(row=0, column=1, sticky="w", padx=(16, 0))
 
-        ttk.Label(frame, text="Spalten (z. B. G,H,N,O)").grid(
-            row=3, column=0, sticky="w", pady=(14, 0)
+        ttk.Label(options_section, text=t("label_columns")).grid(
+            row=1, column=0, sticky="w", pady=(10, 0)
         )
-        ttk.Entry(frame, textvariable=self.columns_var).grid(
-            row=3, column=1, sticky="ew", pady=(14, 0)
-        )
-
-        ttk.Label(frame, text="Zeilen ignorieren (z. B. 1,3-5)").grid(
-            row=4, column=0, sticky="w", pady=(14, 0)
-        )
-        ttk.Entry(frame, textvariable=self.ignore_rows_var).grid(
-            row=4, column=1, sticky="ew", pady=(14, 0)
+        ttk.Entry(options_section, textvariable=self.columns_var).grid(
+            row=1, column=1, sticky="ew", pady=(10, 0)
         )
 
-        ttk.Label(frame, text="Ausgabeziel").grid(row=5, column=0, sticky="w", pady=(14, 0))
-        target_frame = ttk.Frame(frame)
-        target_frame.grid(row=5, column=1, sticky="ew", pady=(14, 0))
-        target_frame.columnconfigure(0, weight=1)
+        ttk.Label(options_section, text=t("label_ignore_rows")).grid(
+            row=2, column=0, sticky="w", pady=(10, 0)
+        )
+        ttk.Entry(options_section, textvariable=self.ignore_rows_var).grid(
+            row=2, column=1, sticky="ew", pady=(10, 0)
+        )
 
-        ttk.Entry(target_frame, textvariable=self.target_var).grid(
+        # Ausgabe
+        output_section = ttk.LabelFrame(outer, text=t("section_output"))
+        output_section.grid(row=3, column=0, sticky="ew", pady=(0, 16))
+        output_section.columnconfigure(0, weight=1)
+
+        target_row_frame = ttk.Frame(output_section)
+        target_row_frame.grid(row=0, column=0, sticky="ew")
+        target_row_frame.columnconfigure(0, weight=1)
+
+        ttk.Entry(target_row_frame, textvariable=self.target_var).grid(
             row=0, column=0, sticky="ew"
         )
         ttk.Button(
-            target_frame,
-            text="Ziel waehlen",
+            target_row_frame,
+            text=t("btn_select_target"),
             command=self.select_target,
         ).grid(row=0, column=1, padx=(8, 0))
 
-        ttk.Button(frame, text="Start", command=self.run_processing).grid(
-            row=6, column=1, sticky="ew", pady=(20, 0)
+        # Start
+        self._start_btn = ttk.Button(
+            outer,
+            text=t("btn_start"),
+            command=self.run_processing,
+            style="Primary.TButton",
         )
+        self._start_btn.grid(row=4, column=0, sticky="ew")
+
+        self._progressbar = ttk.Progressbar(
+            outer,
+            mode="indeterminate",
+            length=200,
+        )
+        self._progressbar.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        self._progressbar.grid_remove()
+
+    def _change_language(self, lang_code: str) -> None:
+        self._lang = lang_code
+        i18n.load(lang_code)
+        if not self.style_config.has_section("app"):
+            self.style_config.add_section("app")
+        self.style_config.set("app", "language", lang_code)
+        config_path = self.script_dir / STYLE_CONFIG_FILE
+        with open(config_path, "w", encoding="utf-8") as fh:
+            self.style_config.write(fh)
+        self.root.title(t("app_title"))
+        for widget in self.root.winfo_children():
+            widget.destroy()
+        self._build_ui()
 
     def select_input_files(self):
         paths = filedialog.askopenfilenames(
-            title="Eingabedateien auswaehlen",
+            title=t("dlg_select_files_title"),
             initialdir=str(self.script_dir),
             filetypes=[
-                ("Excel-Dateien", "*.xlsx *.xlsm *.xltx *.xltm"),
-                ("Alle Dateien", "*.*"),
+                (t("ft_excel"), "*.xlsx *.xlsm *.xltx *.xltm"),
+                (t("ft_all"), "*.*"),
             ],
         )
         self.selected_inputs = [Path(p) for p in paths]
@@ -462,10 +570,10 @@ class ExcelExtractApp:
             if len(self.selected_inputs) > 3:
                 preview = f"{preview}, ..."
             self.files_label_var.set(
-                f"{len(self.selected_inputs)} Datei(en) ausgewaehlt: {preview}"
+                t("files_selected", count=len(self.selected_inputs), preview=preview)
             )
         else:
-            self.files_label_var.set("Keine Eingabedateien ausgewaehlt")
+            self.files_label_var.set(t("no_files_selected"))
 
     def on_mode_changed(self):
         if self.mode_var.get() == "single":
@@ -477,101 +585,117 @@ class ExcelExtractApp:
     def select_target(self):
         if self.mode_var.get() == "single":
             selected = filedialog.asksaveasfilename(
-                title="Ausgabedatei waehlen",
+                title=t("dlg_save_output_title"),
                 initialdir=str(self.script_dir),
                 defaultextension=".xlsx",
-                filetypes=[("Excel-Dateien", "*.xlsx")],
+                filetypes=[(t("ft_excel"), "*.xlsx")],
                 initialfile=DEFAULT_OUTPUT_FILE,
             )
             if selected:
                 self.target_var.set(selected)
         else:
             selected = filedialog.askdirectory(
-                title="Ausgabeordner waehlen",
+                title=t("dlg_select_folder_title"),
                 initialdir=str(self.script_dir),
             )
             if selected:
                 self.target_var.set(selected)
 
+    def _set_processing(self, active):
+        if active:
+            self._start_btn.configure(state="disabled")
+            self._progressbar.grid()
+            self._progressbar.start(12)
+        else:
+            self._progressbar.stop()
+            self._progressbar.grid_remove()
+            self._start_btn.configure(state="normal")
+
     def run_processing(self):
         if not self.selected_inputs:
-            messagebox.showwarning("Hinweis", "Bitte zuerst Eingabedateien auswaehlen.")
+            messagebox.showwarning(t("hint_title"), t("warn_no_files"))
             return
 
         for input_file in self.selected_inputs:
             if not input_file.exists():
                 messagebox.showerror(
-                    "Fehler",
-                    f"Eingabedatei existiert nicht mehr: {input_file}",
+                    t("err_title"),
+                    t("err_file_missing", path=input_file),
                 )
                 return
 
         try:
             columns_to_keep = parse_columns(self.columns_var.get())
         except ValueError as exc:
-            messagebox.showerror("Ungueltige Spaltenangabe", str(exc))
+            messagebox.showerror(t("err_invalid_cols_title"), str(exc))
             return
 
         if not columns_to_keep:
             messagebox.showwarning(
-                "Hinweis",
-                "Bitte mindestens eine gueltige Spalte angeben.",
+                t("hint_title"),
+                t("warn_no_cols"),
             )
             return
 
         try:
             ignored_rows = parse_ignored_rows(self.ignore_rows_var.get())
         except ValueError as exc:
-            messagebox.showerror("Ungueltige Zeilenangabe", str(exc))
+            messagebox.showerror(t("err_invalid_rows_title"), str(exc))
             return
 
         target_text = self.target_var.get().strip()
         if not target_text:
-            messagebox.showwarning("Hinweis", "Bitte ein Ausgabeziel angeben.")
+            messagebox.showwarning(t("hint_title"), t("warn_no_target"))
             return
 
-        try:
-            if self.mode_var.get() == "single":
-                output_file = Path(target_text)
-                if not output_file.is_absolute():
-                    output_file = self.script_dir / output_file
+        self._set_processing(True)
 
-                added_rows = process_to_single_file(
-                    input_files=self.selected_inputs,
-                    output_file=output_file,
-                    columns_to_keep=columns_to_keep,
-                    ignored_rows=ignored_rows,
-                )
+        def worker():
+            try:
+                if self.mode_var.get() == "single":
+                    output_file = Path(target_text)
+                    if not output_file.is_absolute():
+                        output_file = self.script_dir / output_file
 
-                messagebox.showinfo(
-                    "Fertig",
-                    "Verarbeitung abgeschlossen.\n"
-                    f"Ausgabe: {output_file.resolve()}\n"
-                    f"Geschriebene Zeilen: {added_rows}",
-                )
-            else:
-                output_dir = Path(target_text)
-                if not output_dir.is_absolute():
-                    output_dir = self.script_dir / output_dir
-                output_dir.mkdir(parents=True, exist_ok=True)
+                    added_rows = process_to_single_file(
+                        input_files=self.selected_inputs,
+                        output_file=output_file,
+                        columns_to_keep=columns_to_keep,
+                        ignored_rows=ignored_rows,
+                    )
 
-                created_files = process_to_split_files(
-                    input_files=self.selected_inputs,
-                    output_dir=output_dir,
-                    columns_to_keep=columns_to_keep,
-                    ignored_rows=ignored_rows,
-                )
+                    done_msg = t("done_single", path=output_file.resolve(), rows=added_rows)
+                    self.root.after(0, lambda m=done_msg: (
+                        self._set_processing(False),
+                        messagebox.showinfo(t("done_title"), m),
+                    ))
+                else:
+                    output_dir = Path(target_text)
+                    if not output_dir.is_absolute():
+                        output_dir = self.script_dir / output_dir
+                    output_dir.mkdir(parents=True, exist_ok=True)
 
-                total_rows = sum(rows for _, rows in created_files)
-                messagebox.showinfo(
-                    "Fertig",
-                    "Verarbeitung abgeschlossen.\n"
-                    f"Erzeugte Dateien: {len(created_files)}\n"
-                    f"Geschriebene Zeilen gesamt: {total_rows}\n"
-                    f"Ordner: {output_dir.resolve()}",
-                )
-        except Exception as exc:
-            messagebox.showerror("Fehler bei der Verarbeitung", str(exc))
+                    created_files = process_to_split_files(
+                        input_files=self.selected_inputs,
+                        output_dir=output_dir,
+                        columns_to_keep=columns_to_keep,
+                        ignored_rows=ignored_rows,
+                    )
+
+                    total_rows = sum(rows for _, rows in created_files)
+                    done_msg = t("done_split", count=len(created_files), total=total_rows, folder=output_dir.resolve())
+                    self.root.after(0, lambda m=done_msg: (
+                        self._set_processing(False),
+                        messagebox.showinfo(t("done_title"), m),
+                    ))
+            except Exception as exc:
+                err_msg = str(exc)
+                self.root.after(0, lambda m=err_msg: (
+                    self._set_processing(False),
+                    messagebox.showerror(t("err_processing_title"), m),
+                ))
+
+        threading.Thread(target=worker, daemon=True).start()
 
 
 # =========================
