@@ -1,6 +1,8 @@
-﻿from pathlib import Path
+﻿import configparser
+from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from numbers import Number
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import column_index_from_string
@@ -11,6 +13,7 @@ from openpyxl.utils import column_index_from_string
 # =========================
 DEFAULT_OUTPUT_FILE = "output_spalten.xlsx"
 DEFAULT_COLUMNS_TO_KEEP = ["G", "H", "N", "O"]
+STYLE_CONFIG_FILE = "app_style.config"
 
 
 # =========================
@@ -67,14 +70,25 @@ def parse_ignored_rows(raw_text):
     return ignored_rows
 
 
-def validate_columns_available(ws, columns_to_keep):
-    missing = [
+def get_missing_columns(ws, columns_to_keep):
+    return [
         col for col in columns_to_keep if column_index_from_string(col) > ws.max_column
     ]
-    if missing:
-        raise ValueError(
-            f"Sheet '{ws.title}' enthaelt nicht alle gewuenschten Spalten. Fehlend: {', '.join(missing)}"
-        )
+
+
+def append_missing_columns_notice(ws_out, state, input_path, sheet_name, missing_columns):
+    target_row = state["next_row"]
+    missing_text = ", ".join(missing_columns)
+    file_name = Path(input_path).name
+    ws_out.cell(
+        row=target_row,
+        column=1,
+        value=(
+            "Hinweis: Uebersprungen, da Spalten fehlen "
+            f"({missing_text}) in Datei '{file_name}', Arbeitsmappe '{sheet_name}'."
+        ),
+    )
+    state["next_row"] += 1
 
 
 def autosize_columns(ws):
@@ -98,6 +112,24 @@ def create_output_workbook(sheet_name="Zusammengefuehrt"):
     return wb_out, ws_out
 
 
+def normalize_cell_value(value):
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or stripped == "0":
+            return None
+        return stripped
+
+    if isinstance(value, bool):
+        return None
+
+    if isinstance(value, Number):
+        if value == 0:
+            return None
+        return value
+
+    return None
+
+
 def append_selected_rows_from_sheet(
     ws_in,
     ws_out,
@@ -116,9 +148,16 @@ def append_selected_rows_from_sheet(
         if row_idx == 1 and state["header_written"]:
             continue
 
-        target_row = state["next_row"]
-        for out_col_idx, in_col_idx in enumerate(col_indices, start=1):
+        row_values = []
+        for in_col_idx in col_indices:
             value = ws_in.cell(row=row_idx, column=in_col_idx).value
+            row_values.append(normalize_cell_value(value))
+
+        if all(value is None for value in row_values):
+            continue
+
+        target_row = state["next_row"]
+        for out_col_idx, value in enumerate(row_values, start=1):
             ws_out.cell(row=target_row, column=out_col_idx, value=value)
 
         state["next_row"] += 1
@@ -137,7 +176,17 @@ def append_from_workbook(input_path, ws_out, columns_to_keep, ignored_rows, stat
     try:
         for sheet_name in wb_in.sheetnames:
             ws_in = wb_in[sheet_name]
-            validate_columns_available(ws_in, columns_to_keep)
+            missing_columns = get_missing_columns(ws_in, columns_to_keep)
+            if missing_columns:
+                append_missing_columns_notice(
+                    ws_out=ws_out,
+                    state=state,
+                    input_path=input_path,
+                    sheet_name=sheet_name,
+                    missing_columns=missing_columns,
+                )
+                continue
+
             added_rows += append_selected_rows_from_sheet(
                 ws_in=ws_in,
                 ws_out=ws_out,
@@ -199,6 +248,48 @@ def process_to_split_files(input_files, output_dir, columns_to_keep, ignored_row
     return created_files
 
 
+def load_style_config(config_path):
+    config = configparser.ConfigParser()
+    config.read_dict(
+        {
+            "theme": {
+                "name": "clam",
+            },
+            "layout": {
+                "frame_padding": "16",
+            },
+            "font": {
+                "family": "Helvetica",
+                "size": "11",
+            },
+            "color": {
+                "window_bg": "#f7f9fc",
+                "frame_bg": "#f7f9fc",
+                "label_fg": "#1f2937",
+                "button_bg": "#1d4ed8",
+                "button_fg": "#ffffff",
+                "button_bg_active": "#1e40af",
+                "button_fg_active": "#ffffff",
+                "entry_bg": "#ffffff",
+                "entry_fg": "#111827",
+                "entry_border": "#93a3b8",
+            },
+        }
+    )
+
+    if config_path.exists():
+        config.read(config_path, encoding="utf-8")
+
+    return config
+
+
+def get_config_int(config, section, option, fallback):
+    try:
+        return config.getint(section, option)
+    except ValueError:
+        return fallback
+
+
 class ExcelExtractApp:
     def __init__(self, root):
         self.root = root
@@ -207,6 +298,7 @@ class ExcelExtractApp:
 
         self.script_dir = Path(__file__).resolve().parent
         self.selected_inputs = []
+        self.style_config = load_style_config(self.script_dir / STYLE_CONFIG_FILE)
 
         self.mode_var = tk.StringVar(value="single")
         self.columns_var = tk.StringVar(value=", ".join(DEFAULT_COLUMNS_TO_KEEP))
@@ -215,11 +307,76 @@ class ExcelExtractApp:
             value=str((self.script_dir / DEFAULT_OUTPUT_FILE).resolve())
         )
         self.files_label_var = tk.StringVar(value="Keine Eingabedateien ausgewaehlt")
+        self.frame_padding = get_config_int(
+            self.style_config,
+            "layout",
+            "frame_padding",
+            fallback=16,
+        )
 
+        self._apply_style()
         self._build_ui()
 
+    def _apply_style(self):
+        style = ttk.Style(self.root)
+
+        theme_name = self.style_config.get("theme", "name", fallback="clam")
+        if theme_name in style.theme_names():
+            style.theme_use(theme_name)
+
+        font_family = self.style_config.get("font", "family", fallback="Helvetica")
+        font_size = get_config_int(self.style_config, "font", "size", fallback=11)
+
+        window_bg = self.style_config.get("color", "window_bg", fallback="#f7f9fc")
+        frame_bg = self.style_config.get("color", "frame_bg", fallback="#f7f9fc")
+        label_fg = self.style_config.get("color", "label_fg", fallback="#1f2937")
+        button_bg = self.style_config.get("color", "button_bg", fallback="#1d4ed8")
+        button_fg = self.style_config.get("color", "button_fg", fallback="#ffffff")
+        button_bg_active = self.style_config.get(
+            "color", "button_bg_active", fallback="#1e40af"
+        )
+        button_fg_active = self.style_config.get(
+            "color", "button_fg_active", fallback="#ffffff"
+        )
+        entry_bg = self.style_config.get("color", "entry_bg", fallback="#ffffff")
+        entry_fg = self.style_config.get("color", "entry_fg", fallback="#111827")
+        entry_border = self.style_config.get("color", "entry_border", fallback="#93a3b8")
+
+        self.root.configure(bg=window_bg)
+
+        style.configure(".", font=(font_family, font_size), background=frame_bg)
+        style.configure("TFrame", background=frame_bg)
+        style.configure("TLabel", background=frame_bg, foreground=label_fg)
+        style.configure(
+            "TRadiobutton",
+            background=frame_bg,
+            foreground=label_fg,
+        )
+        style.map("TRadiobutton", background=[("active", frame_bg)])
+
+        style.configure(
+            "TButton",
+            background=button_bg,
+            foreground=button_fg,
+            padding=(10, 6),
+            borderwidth=0,
+        )
+        style.map(
+            "TButton",
+            background=[("active", button_bg_active)],
+            foreground=[("active", button_fg_active)],
+        )
+
+        style.configure(
+            "TEntry",
+            fieldbackground=entry_bg,
+            foreground=entry_fg,
+            bordercolor=entry_border,
+            insertcolor=entry_fg,
+        )
+
     def _build_ui(self):
-        frame = ttk.Frame(self.root, padding=16)
+        frame = ttk.Frame(self.root, padding=self.frame_padding)
         frame.grid(row=0, column=0, sticky="nsew")
 
         self.root.columnconfigure(0, weight=1)
@@ -231,7 +388,7 @@ class ExcelExtractApp:
             frame,
             text="Dateien auswaehlen",
             command=self.select_input_files,
-        ).grid(row=0, column=1, sticky="w")
+        ).grid(row=0, column=1, sticky="ew")
 
         ttk.Label(frame, textvariable=self.files_label_var).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(6, 14)
@@ -286,7 +443,7 @@ class ExcelExtractApp:
         ).grid(row=0, column=1, padx=(8, 0))
 
         ttk.Button(frame, text="Start", command=self.run_processing).grid(
-            row=6, column=1, sticky="e", pady=(20, 0)
+            row=6, column=1, sticky="ew", pady=(20, 0)
         )
 
     def select_input_files(self):
