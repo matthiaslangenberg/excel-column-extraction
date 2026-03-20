@@ -1,7 +1,17 @@
 import configparser
 from pathlib import Path
+import sys
 
-_LOCALE_DIR = Path(__file__).resolve().parent / "locale"
+
+def _resolve_locale_dir() -> Path:
+    # In a PyInstaller one-file build, bundled data files are unpacked under _MEIPASS.
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass) / "locale"
+    return Path(__file__).resolve().parent / "locale"
+
+
+_LOCALE_DIR = _resolve_locale_dir()
 _strings: dict = {}
 
 
